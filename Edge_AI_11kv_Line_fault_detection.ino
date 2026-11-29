@@ -26,410 +26,781 @@
    ESP8266 NODEMCU HARDWARE LATCH CONFIGURATION
 ************************************************************/
 
+#define BLYNK_TEMPLATE_ID "TMPL3EX45SJ3t"
+#define BLYNK_TEMPLATE_NAME "11kv Line Fault Detection"
+#define BLYNK_AUTH_TOKEN "N-YtLr4AnI8VPGmV8DfaOlf5qsHQWNt6"
+
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 
-/**************** LCD CONFIGURATION ****************/
+
+/**************** WIFI ****************/
+
+char ssid[] = "Rahul_kalwa";
+char pass[] = "44332211";
+
+BlynkTimer timer;
+
+
+/**************** LCD ****************/
+
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
-/**************** HARDWARE PIN MAP ****************/
-#define R_RELAY   D7
-#define Y_RELAY   D6
-#define B_RELAY   D5
 
-#define BUZZER    D0
-#define RESET_BTN D3
+/**************** PINS ****************/
+
+#define N_RELAY     D8
+#define R_RELAY     D7
+#define Y_RELAY     D6
+#define B_RELAY     D5
+
+#define BUZZER      D0
+#define RESET_BTN   D3
 #define CURRENT_PIN A0
 
-/**************** SYSTEM CONFIGURATION ****************/
-static const float FAULT_CURRENT_THRESHOLD_A = 0.60f; 
 
-static const unsigned long PHASE_SCAN_DELAY_MS = 250UL; 
-static const unsigned long ADC_SAMPLE_DELAY_MS = 2UL;
-static const int ADC_SAMPLES = 40;
+/**************** GLOBAL ****************/
 
-static const unsigned long HEALTHY_SCAN_CYCLE_MS = 3000UL; 
-static const unsigned long FAULT_FREEZE_MS = 15000UL;
-static const unsigned long ADVISOR_TOGGLE_MS = 3000UL;
-
-/**************** DYNAMIC EDGE AI TARGETS ****************/
-// Line-to-Line & Triple Phase (जब 2 या 3 फेजेस आपस में शॉर्ट हों)
-static const float PHASE_2KM = 1.30f; 
-static const float PHASE_4KM = 0.85f; 
-
-// Line-to-Ground (जब केवल 1 फेज एल्युमिनियम फॉयल/Earth के साथ फॉल्ट हो)
-static const float EARTH_2KM = 1.10f; 
-static const float EARTH_4KM = 0.70f; 
-
-/**************** SYSTEM STATE MACHINE ****************/
-enum SystemMode
-{
-  MODE_HEALTHY_SCAN,
-  MODE_FAULT_FREEZE,
-  MODE_FAULT_ADVISOR
-};
-
-SystemMode mode = MODE_HEALTHY_SCAN;
-
+bool faultLatched = false;
 bool lastButtonState = HIGH;
-bool advisorPage = false;
 
-float Ir = 0.0f;
-float Iy = 0.0f;
-float Ib = 0.0f;
+bool Rf = false;
+bool Yf = false;
+bool Bf = false;
+bool Nf = false;
 
-float faultCurrent = 0.0f;
-String faultString = "NONE";
-String predictedZone = "NONE";
-String advisorLine1 = "";
-String advisorLine2 = "";
+float Ir = 0;
+float Iy = 0;
+float Ib = 0;
+float In = 0;
 
-float sensorVccOffset = 1.65f; 
+float faultCurrent = 0;
 
-unsigned long faultLatchedAt = 0UL;
-unsigned long lastAdvisorToggleAt = 0UL;
-unsigned long lastHealthyScanStartAt = 0UL;
-unsigned long lastDisplayRefreshAt = 0UL;
+int faultDistance = 0;
 
-/**************** FORWARD DECLARATIONS ****************/
-void resetSystem();
-float readPhase(int relayPin);
-String classifyDistance(float currentA, bool isEarthFault);
-void latchFault(const String &phaseNames, float maxCurrentA, bool isEarthFault);
-void isolateAllRelays();
-void showHealthyScreen();
-void showFaultFreezeScreen();
-void updateAdvisorMode();
-void renderAdvisorPages();
-void printPaddedLine(uint8_t row, const String &text);
+String faultString = "";
 
-/**************** SETUP ****************/
+
+/************************************************
+ * SETUP
+ ************************************************/
+
 void setup()
 {
   Serial.begin(115200);
 
-  lcd.init();
-  lcd.backlight();
-  lcd.clear();
+  /******** RELAY PINS ********/
 
   pinMode(R_RELAY, OUTPUT);
   pinMode(Y_RELAY, OUTPUT);
   pinMode(B_RELAY, OUTPUT);
-  pinMode(BUZZER, OUTPUT);
-  pinMode(RESET_BTN, INPUT_PULLUP);
+  pinMode(N_RELAY, OUTPUT);
 
-  isolateAllRelays();
-  digitalWrite(BUZZER, LOW);
-
-  lcd.setCursor(0, 0);
-  lcd.print("AI GRID SYSTEM");
-  lcd.setCursor(0, 1);
-  lcd.print("CALIBRATING...");
-
-  float offsetSum = 0.0f;
-  for (int i = 0; i < 200; i++) {
-    offsetSum += (analogRead(CURRENT_PIN) * 3.3f) / 1023.0f;
-    delay(5);
-  }
-  sensorVccOffset = offsetSum / 200.0f;
-
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("11KV GRID SYS");
-  lcd.setCursor(0, 1);
-  lcd.print("EDGE AI ONLINE");
-  delay(1500);
-
-  lcd.clear();
-  lastHealthyScanStartAt = millis();
-}
-
-/**************** MAIN LOOP ****************/
-void loop()
-{
-  const bool buttonState = digitalRead(RESET_BTN);
-
-  if (buttonState == LOW && lastButtonState == HIGH && mode != MODE_HEALTHY_SCAN)
-  {
-    resetSystem();
-  }
-  lastButtonState = buttonState;
-
-  // 1. HEALTHY SCAN MODE
-  if (mode == MODE_HEALTHY_SCAN)
-  {
-    const unsigned long cycleStart = millis();
-
-    Ir = readPhase(R_RELAY);
-    Iy = readPhase(Y_RELAY);
-    Ib = readPhase(B_RELAY);
-
-    int faultCount = 0;
-    bool rFault = (Ir > FAULT_CURRENT_THRESHOLD_A);
-    bool yFault = (Iy > FAULT_CURRENT_THRESHOLD_A);
-    bool bFault = (Ib > FAULT_CURRENT_THRESHOLD_A);
-
-    if (rFault) faultCount++;
-    if (yFault) faultCount++;
-    if (bFault) faultCount++;
-
-    if (faultCount > 0)
-    {
-      String combinedFault = "";
-      float maxCurrent = 0.0f;
-
-      // प्रभावित फेजेस के नाम जोड़ना
-      if (rFault) { combinedFault += "R"; if(Ir > maxCurrent) maxCurrent = Ir; }
-      if (yFault) { combinedFault += "Y"; if(Iy > maxCurrent) maxCurrent = Iy; }
-      if (bFault) { combinedFault += "B"; if(Ib > maxCurrent) maxCurrent = Ib; }
-
-      bool isEarthFault = false;
-
-      // 🧠 इंटेलिजेंट फ़िल्टर लॉजिक
-      if (faultCount == 1) 
-      {
-        // 'G' केवल तभी जुड़ेगा जब केवल 1 अकेला फेज शॉर्ट होगा
-        isEarthFault = true;
-        combinedFault += "G"; // परिणाम: RG, YG, BG
-      }
-
-      latchFault(combinedFault, maxCurrent, isEarthFault);
-      return;
-    }
-
-    showHealthyScreen();
-
-    unsigned long elapsed = millis() - cycleStart;
-    if (elapsed < HEALTHY_SCAN_CYCLE_MS)
-    {
-      delay(HEALTHY_SCAN_CYCLE_MS - elapsed);
-    }
-    return;
-  }
-
-  // 2. FAULT FREEZE MODE
-  if (mode == MODE_FAULT_FREEZE)
-  {
-    showFaultFreezeScreen();
-
-    if (millis() - faultLatchedAt >= FAULT_FREEZE_MS)
-    {
-      mode = MODE_FAULT_ADVISOR;
-      lastAdvisorToggleAt = millis();
-      advisorPage = false;
-      lcd.clear();
-    }
-    return;
-  }
-
-  // 3. FAULT ADVISOR MODE
-  if (mode == MODE_FAULT_ADVISOR)
-  {
-    updateAdvisorMode();
-    return;
-  }
-}
-
-/**************** CURRENT SAMPLING ENGINE ****************/
-float readPhase(int relayPin)
-{
-  digitalWrite(relayPin, LOW); 
-  delay(PHASE_SCAN_DELAY_MS);
-
-  long sum = 0;
-  for (int i = 0; i < ADC_SAMPLES; i++)
-  {
-    sum += analogRead(CURRENT_PIN);
-    delay(ADC_SAMPLE_DELAY_MS);
-  }
-
-  digitalWrite(relayPin, HIGH); 
-
-  float adc = sum / (float)ADC_SAMPLES;
-  float voltage = (adc * 3.3f) / 1023.0f;
-  float current = (voltage - sensorVccOffset) / 0.066f;
-
-  float finalCurrent = (current < 0.0f) ? -current : current;
-  
-  if (finalCurrent < 0.10f) finalCurrent = 0.0f; 
-  
-  return finalCurrent;
-}
-
-/**************** EUCLIDEAN DISTANCE AI CLASSIFIER ****************/
-String classifyDistance(float currentA, bool isEarthFault)
-{
-  float delta2km = 0.0f;
-  float delta4km = 0.0f;
-
-  if (isEarthFault)
-  {
-    delta2km = fabs(currentA - EARTH_2KM);
-    delta4km = fabs(currentA - EARTH_4KM);
-  }
-  else
-  {
-    delta2km = fabs(currentA - PHASE_2KM);
-    delta4km = fabs(currentA - PHASE_4KM);
-  }
-
-  if (delta2km <= delta4km)
-  {
-    return "2KM"; 
-  }
-  return "4KM";   
-}
-
-/**************** FAULT LATCH MECHANISM ****************/
-void latchFault(const String &phaseNames, float maxCurrentA, bool isEarthFault)
-{
-  faultLatchedAt = millis();
-  mode = MODE_FAULT_FREEZE;
-  faultString = phaseNames; 
-  faultCurrent = maxCurrentA;
-  
-  predictedZone = classifyDistance(faultCurrent, isEarthFault);
-
-  isolateAllRelays(); 
-  digitalWrite(BUZZER, HIGH);
-
-  Serial.println(F("\n=========================================="));
-  Serial.println(F("🚨 [EDGE AI SUBSTATION: DETECTED & CLASSIFIED]"));
-  Serial.print(F("↳ LATCHED CODES  : ")); Serial.println(faultString);
-  Serial.print(F("↳ PEAK CURRENT   : ")); Serial.print(faultCurrent, 2); Serial.println(F(" A"));
-  Serial.print(F("↳ PREDICTED ZONE : ")); Serial.print(predictedZone); Serial.println(F(" KM"));
-  Serial.println(F("=========================================="));
-}
-
-/**************** RELAY SAFETY ISOLATION ****************/
-void isolateAllRelays()
-{
+  /*
+   * सभी relay शुरुआत में OFF
+   */
   digitalWrite(R_RELAY, HIGH);
   digitalWrite(Y_RELAY, HIGH);
   digitalWrite(B_RELAY, HIGH);
-}
+  digitalWrite(N_RELAY, HIGH);
 
-/**************** HEALTHY DISPLAY RENDER ****************/
-void showHealthyScreen()
-{
-  if (millis() - lastDisplayRefreshAt < 250UL)
-  {
-    return;
-  }
-  lastDisplayRefreshAt = millis();
 
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("R:"); lcd.print(Ir, 1);
-  lcd.print(" Y:"); lcd.print(Iy, 1);
+  /******** BUZZER ********/
 
-  lcd.setCursor(0, 1);
-  lcd.print("B:"); lcd.print(Ib, 1);
-  lcd.print(" GRID:OK");
-}
-
-/**************** FAULT FREEZE SCREEN RENDER ****************/
-void showFaultFreezeScreen()
-{
-  lcd.setCursor(0, 0);
-  lcd.print("FAULT: "); lcd.print(faultString);
-  lcd.print(" "); lcd.print(faultCurrent, 1); lcd.print("A ");
-
-  lcd.setCursor(0, 1);
-  lcd.print("AI DIST: "); lcd.print(predictedZone);
-}
-
-/**************** ADVISOR LOGIC ****************/
-void updateAdvisorMode()
-{
-  if (millis() - lastAdvisorToggleAt >= ADVISOR_TOGGLE_MS)
-  {
-    lastAdvisorToggleAt = millis();
-    advisorPage = !advisorPage;
-    lcd.clear();
-  }
-
-  renderAdvisorPages();
-}
-
-void renderAdvisorPages()
-{
-  bool hasGround = faultString.endsWith("G");
-  bool isTriplePhase = (faultString == "RYB");
-
-  if (predictedZone == "2KM")
-  {
-    if (advisorPage)
-    {
-      if (hasGround)       advisorLine1 = "AI: Earth Fault";
-      else if(isTriplePhase) advisorLine1 = "AI: Symmetrical SC"; 
-      else                 advisorLine1 = "AI: Line-Line SC";
-      
-      advisorLine2 = "Near Substation";
-    }
-    else
-    {
-      advisorLine1 = "Check Crossarms";
-      advisorLine2 = "Radius: Zone 2KM";
-    }
-  }
-  else
-  {
-    if (advisorPage)
-    {
-      if (hasGround)       advisorLine1 = "AI: Earth Fault";
-      else if(isTriplePhase) advisorLine1 = "AI: Heavy 3-Ph SC";
-      else                 advisorLine1 = "AI: Line-Line SC";
-      
-      advisorLine2 = "Tree Touch/Sag";
-    }
-    else
-    {
-      advisorLine1 = "Check Clearance";
-      advisorLine2 = "Radius: Zone 4KM";
-    }
-  }
-
-  printPaddedLine(0, advisorLine1);
-  printPaddedLine(1, advisorLine2);
-}
-
-/**************** SYSTEM RESET FUNCTION ****************/
-void resetSystem()
-{
-  mode = MODE_HEALTHY_SCAN;
-  faultString = "NONE";
-  predictedZone = "NONE";
-  advisorLine1 = "";
-  advisorLine2 = "";
-  faultCurrent = 0.0f;
-  Ir = 0.0f;
-  Iy = 0.0f;
-  Ib = 0.0f;
-  advisorPage = false;
-  faultLatchedAt = 0UL;
-  lastAdvisorToggleAt = 0UL;
-  lastHealthyScanStartAt = millis();
-
-  isolateAllRelays();
+  pinMode(BUZZER, OUTPUT);
   digitalWrite(BUZZER, LOW);
 
+
+  /******** RESET BUTTON ********/
+
+  pinMode(RESET_BTN, INPUT_PULLUP);
+
+
+  /******** LCD ********/
+
+  lcd.init();
+
+  lcd.backlight();
+
   lcd.clear();
+
   lcd.setCursor(0, 0);
-  lcd.print("SYSTEM RESETTING");
+  lcd.print("3 PHASE LINE");
+
   lcd.setCursor(0, 1);
-  lcd.print("AI ENGINE READY");
-  delay(2000);
+  lcd.print("FAULT DETECTION");
+
+  delay(1000);
+
   lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("RAHUL YOUR");
+
+  lcd.setCursor(0, 1);
+  lcd.print("SYSTEM READY");
+
+  delay(1000);
+
+  lcd.clear();
+
+
+  /************************************************
+   * BLYNK START
+   ************************************************/
+
+  lcd.setCursor(0, 0);
+  lcd.print("BLYNK CONNECT");
+
+  Blynk.begin(
+    BLYNK_AUTH_TOKEN,
+    ssid,
+    pass
+  );
+
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("SYSTEM ONLINE");
+
+  lcd.setCursor(0, 1);
+  lcd.print("BLYNK READY");
+
+  delay(1000);
+
+  lcd.clear();
+
+
+  /*
+   * हर 1 second में Blynk को current/fault data भेजेंगे
+   */
+  timer.setInterval(
+    1000L,
+    sendBlynkData
+  );
+
+
+  /*
+   * Initial values
+   */
+  Blynk.virtualWrite(V0, 0);
+  Blynk.virtualWrite(V1, 0);
+  Blynk.virtualWrite(V2, 0);
+  Blynk.virtualWrite(V3, "NONE");
+  Blynk.virtualWrite(V4, 0);
+  Blynk.virtualWrite(V5, 0);
+  Blynk.virtualWrite(V6, 0);
 }
 
-/**************** UTILITY: PADDED PRINT ****************/
-void printPaddedLine(uint8_t row, const String &text)
+
+/************************************************
+ * LOOP
+ ************************************************/
+
+void loop()
 {
-  lcd.setCursor(0, row);
-  lcd.print(text.substring(0, 16));
-  for (uint8_t i = text.length(); i < 16; i++)
+  /*
+   * Blynk connection maintain
+   */
+  Blynk.run();
+
+  timer.run();
+
+
+  /**********************************************
+   * SINGLE CLICK RESET CHECK
+   **********************************************/
+
+  bool buttonState =
+    digitalRead(RESET_BTN);
+
+
+  if (
+    buttonState == LOW &&
+    lastButtonState == HIGH
+  )
   {
-    lcd.print(' ');
+    if (faultLatched)
+    {
+      resetSystem();
+    }
   }
+
+  lastButtonState =
+    buttonState;
+
+
+  /**********************************************
+   * IF FAULT IS LATCHED
+   **********************************************/
+
+  if (faultLatched)
+  {
+    showFault(faultString);
+
+    /*
+     * Fault आने के बाद current को
+     * दोबारा scan नहीं करेंगे।
+     */
+    return;
+  }
+
+
+  /**********************************************
+   * READ CURRENT ONE BY ONE
+   **********************************************/
+
+  Ir = readPhase(R_RELAY);
+
+  Iy = readPhase(Y_RELAY);
+
+  Ib = readPhase(B_RELAY);
+
+  In = readPhase(N_RELAY);
+
+
+  /**********************************************
+   * FAULT DECISION
+   **********************************************/
+
+  Rf = isFault(Ir);
+
+  Yf = isFault(Iy);
+
+  Bf = isFault(Ib);
+
+  Nf = isFault(In);
+
+
+  /**********************************************
+   * FAULT DETECTED
+   **********************************************/
+
+  if (
+    Rf ||
+    Yf ||
+    Bf ||
+    Nf
+  )
+  {
+    faultLatched = true;
+
+    digitalWrite(
+      BUZZER,
+      HIGH
+    );
+
+
+    /******** CLEAR OLD FAULT TEXT ********/
+
+    faultString = "";
+
+
+    /******** PHASE NAME ********/
+
+    if (Rf)
+      faultString += "R";
+
+    if (Yf)
+      faultString += "Y";
+
+    if (Bf)
+      faultString += "B";
+
+
+    /******** GROUND FAULT ********/
+
+    if (
+      Nf &&
+      faultString != ""
+    )
+    {
+      faultString += "G";
+    }
+
+
+    /****************************************
+     * FAULT CURRENT
+     *
+     * SAME METHOD AS YOUR ORIGINAL CODE
+     ****************************************/
+
+    if (Rf)
+    {
+      faultCurrent = Ir;
+    }
+    else if (Yf)
+    {
+      faultCurrent = Iy;
+    }
+    else if (Bf)
+    {
+      faultCurrent = Ib;
+    }
+    else
+    {
+      faultCurrent = In;
+    }
+
+
+    /****************************************
+     * DISTANCE
+     ****************************************/
+
+    faultDistance =
+      calculateDistance(
+        faultCurrent
+      );
+
+
+    /****************************************
+     * SEND FAULT TO BLYNK
+     ****************************************/
+
+    Blynk.virtualWrite(
+      V0,
+      Ir
+    );
+
+    Blynk.virtualWrite(
+      V1,
+      Iy
+    );
+
+    Blynk.virtualWrite(
+      V2,
+      Ib
+    );
+
+    Blynk.virtualWrite(
+      V3,
+      faultString
+    );
+
+    Blynk.virtualWrite(
+      V4,
+      faultDistance
+    );
+
+    Blynk.virtualWrite(
+      V5,
+      faultCurrent
+    );
+
+
+    Serial.println();
+    Serial.println("==============================");
+
+    Serial.print(
+      "FAULT: "
+    );
+
+    Serial.println(
+      faultString
+    );
+
+    Serial.print(
+      "CURRENT: "
+    );
+
+    Serial.print(
+      faultCurrent,
+      2
+    );
+
+    Serial.println(" A");
+
+    Serial.print(
+      "DISTANCE: "
+    );
+
+    Serial.print(
+      faultDistance
+    );
+
+    Serial.println(" KM");
+
+    Serial.println("==============================");
+
+
+    return;
+  }
+
+
+  /**********************************************
+   * NO FAULT DISPLAY
+   **********************************************/
+
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+
+  lcd.print("R I=");
+  lcd.print(Ir, 2);
+  lcd.print("A OK");
+
+
+  lcd.setCursor(0, 1);
+
+  lcd.print("Y I=");
+  lcd.print(Iy, 2);
+  lcd.print("A OK");
+
+  delay(1000);
+}
+
+
+/************************************************
+ * SEND DATA TO BLYNK
+ ************************************************/
+
+void sendBlynkData()
+{
+  /*
+   * R current
+   */
+  Blynk.virtualWrite(
+    V0,
+    Ir
+  );
+
+
+  /*
+   * Y current
+   */
+  Blynk.virtualWrite(
+    V1,
+    Iy
+  );
+
+
+  /*
+   * B current
+   */
+  Blynk.virtualWrite(
+    V2,
+    Ib
+  );
+
+
+  /*
+   * Fault text
+   */
+  Blynk.virtualWrite(
+    V3,
+    faultString
+  );
+
+
+  /*
+   * Fault distance
+   */
+  Blynk.virtualWrite(
+    V4,
+    faultDistance
+  );
+
+
+  /*
+   * Fault current
+   */
+  Blynk.virtualWrite(
+    V5,
+    faultCurrent
+  );
+}
+
+
+/************************************************
+ * BLYNK RESET BUTTON
+ *
+ * V6 = RESET
+ ************************************************/
+
+BLYNK_WRITE(V6)
+{
+  int value =
+    param.asInt();
+
+
+  if (value == 1)
+  {
+    if (faultLatched)
+    {
+      resetSystem();
+    }
+
+
+    /*
+     * Blynk button OFF
+     */
+    Blynk.virtualWrite(
+      V6,
+      0
+    );
+  }
+}
+
+
+/************************************************
+ * ================= READ CURRENT =================
+ *
+ * यह आपका वही original method है।
+ ************************************************/
+
+float readPhase(int relayPin)
+{
+  /*
+   * Selected phase relay ON
+   */
+  digitalWrite(
+    relayPin,
+    LOW
+  );
+
+
+  /*
+   * SAME 300ms DELAY
+   */
+  delay(300);
+
+
+  long sum = 0;
+
+
+  /*
+   * SAME 40 ADC SAMPLES
+   */
+  for (
+    int i = 0;
+    i < 40;
+    i++
+  )
+  {
+    sum += analogRead(
+      CURRENT_PIN
+    );
+
+    delay(2);
+  }
+
+
+  /*
+   * Relay OFF
+   */
+  digitalWrite(
+    relayPin,
+    HIGH
+  );
+
+
+  /*
+   * SAME ADC CALCULATION
+   */
+  float adc =
+    sum / 40.0;
+
+
+  /*
+   * SAME VOLTAGE CALCULATION
+   */
+  float voltage =
+    (adc * 3.3) / 1023.0;
+
+
+  /*
+   * SAME CURRENT FORMULA
+   */
+  float current =
+    (voltage - 1.65) / 0.066;
+
+
+  /*
+   * Negative current को positive
+   */
+  if (current < 0)
+  {
+    current = -current;
+  }
+
+
+  return current;
+}
+
+
+/************************************************
+ * ================= FAULT RANGE =================
+ *
+ * EXACT SAME RANGE
+ ************************************************/
+
+bool isFault(float I)
+{
+  return (
+    (I >= 16.70 && I <= 17.99) ||   // 2 KM
+
+    (I >= 16.01 && I <= 16.69)      // 4 KM
+  );
+}
+
+
+/************************************************
+ * ================= DISTANCE =================
+ *
+ * EXACT SAME DISTANCE LOGIC
+ ************************************************/
+
+int calculateDistance(float I)
+{
+  /*
+   * 2 KM fault
+   */
+  if (
+    I >= 16.70 &&
+    I <= 17.99
+  )
+  {
+    return 2;
+  }
+
+
+  /*
+   * 4 KM fault
+   */
+  if (
+    I >= 16.01 &&
+    I <= 16.69
+  )
+  {
+    return 4;
+  }
+
+
+  /*
+   * No valid distance
+   */
+  return 0;
+}
+
+
+/************************************************
+ * ================= FAULT DISPLAY =================
+ ************************************************/
+
+void showFault(String fault)
+{
+  lcd.setCursor(0, 0);
+
+  lcd.print("FAULT : ");
+
+  lcd.print(fault);
+
+  lcd.print("   ");
+
+
+  lcd.setCursor(0, 1);
+
+  lcd.print("I=");
+
+  lcd.print(
+    faultCurrent,
+    2
+  );
+
+  lcd.print("A D:");
+
+  lcd.print(
+    faultDistance
+  );
+
+  lcd.print("KM  ");
+}
+
+
+/************************************************
+ * ================= RESET =================
+ ************************************************/
+
+void resetSystem()
+{
+  faultLatched = false;
+
+
+  digitalWrite(
+    BUZZER,
+    LOW
+  );
+
+
+  /*
+   * Fault data clear
+   */
+  faultString = "";
+
+  faultCurrent = 0;
+
+  faultDistance = 0;
+
+
+  /*
+   * Current values clear
+   */
+  Ir = 0;
+  Iy = 0;
+  Ib = 0;
+  In = 0;
+
+
+  /*
+   * Blynk reset
+   */
+  Blynk.virtualWrite(
+    V0,
+    0
+  );
+
+  Blynk.virtualWrite(
+    V1,
+    0
+  );
+
+  Blynk.virtualWrite(
+    V2,
+    0
+  );
+
+  Blynk.virtualWrite(
+    V3,
+    "NONE"
+  );
+
+  Blynk.virtualWrite(
+    V4,
+    0
+  );
+
+  Blynk.virtualWrite(
+    V5,
+    0
+  );
+
+  Blynk.virtualWrite(
+    V6,
+    0
+  );
+
+
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+
+  lcd.print(
+    "SYSTEM RESET"
+  );
+
+  delay(1500);
+
+  lcd.clear();
 }
