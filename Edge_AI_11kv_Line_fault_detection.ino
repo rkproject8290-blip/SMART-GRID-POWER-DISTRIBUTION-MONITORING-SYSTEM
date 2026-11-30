@@ -29,18 +29,7 @@
 *****************************************************************************************/
 
 
-/*****************************************************************************************
-* PROJECT NAME  : 11KV LINE FAULT DETECTION - PURE EDGE AI AUTONOMOUS IOT BASED
-* ---------------------------------------------------------------------------------------
-* MODULE        : Edge-AI Autonomous 11kv line fault detection IOT Based
-* PROJECT MAKER : Rahul Kalwa
-* INSTITUTE     : Choudhary Roopram Pvt. ITI, Rawatsar
-* EVENT         : Rajasthan Startup Quest 2026 
-* THEME         : Innovate Rajasthan: Ideas for Viksit Bharat
-* TRACK         : Industrial, Smart Manufacturing & Sustainability
-* CONTROLLER    : ESP8266 nodemcu Development Board
-* CODE UPDATE   : 29-11-2026 
-*****************************************************************************************/
+
 
 #define BLYNK_TEMPLATE_ID "TMPL3EX45SJ3t"
 #define BLYNK_TEMPLATE_NAME "11kv Line Fault Detection"
