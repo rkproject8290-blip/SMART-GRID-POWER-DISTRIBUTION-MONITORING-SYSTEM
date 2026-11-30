@@ -1,11 +1,17 @@
 /*****************************************************************************************
-* PROJECT NAME  : SMART GRID POWER DISTRIBUTION & PROTECTION SYSTEM
+* PROJECT NAME  : 11KV LINE FAULT DETECTION - PURE EDGE AI AUTONOMOUS  IOT BASED
 * ---------------------------------------------------------------------------------------
+* MODULE        : Edge-AI Autonomous 11kv line fault detection IOT Based
 * PROJECT MAKER : Rahul Kalwa
-* EVENT         : Arduino Physical AI Challenge India 2026
+* INSTITUTE     : Choudhary Roopram Pvt. ITI, Rawatsar
+* EVENT         : Rajasthan Startup Quest 2026 
+* THEME         : Innovate Rajasthan: Ideas for Viksit Bharat
 * TRACK         : Industrial, Smart Manufacturing & Sustainability
-*
-* PROJECT OVERVIEW:
+* CONTROLLER    : ESP8266 nodemcu Development Board
+* CODE UPDATE   : 29-11-2026 
+*****************************************************************************************/
+
+/* PROJECT OVERVIEW:
 * An Autonomous Edge-AI Enabled Smart Grid Solution designed for Real-Time Power 
 * Monitoring, Multi-Phase Fault Detection, Fault Distance Estimation, and Automated 
 * Circuit Protection. The system utilizes embedded machine learning principles 
@@ -21,10 +27,7 @@
 * • Dual-Row Dynamic LCD Interface & Buzzer Alarm Alert System
 * • Hardware-Triggered Resiliency System (Manual Hard-Reset)
 *****************************************************************************************/
-/***********************************************************
-   11KV LINE FAULT DETECTION - PURE EDGE AI AUTONOMOUS
-   ESP8266 NODEMCU HARDWARE LATCH CONFIGURATION
-************************************************************/
+
 
 #define BLYNK_TEMPLATE_ID "TMPL3EX45SJ3t"
 #define BLYNK_TEMPLATE_NAME "11kv Line Fault Detection"
