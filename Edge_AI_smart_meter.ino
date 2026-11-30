@@ -1,196 +1,352 @@
 /*****************************************************************************************
 * PROJECT NAME  : SMART GRID POWER DISTRIBUTION & MONITORING SYSTEM
 * ---------------------------------------------------------------------------------------
-* MODULE        : Edge-AI Autonomous Smart Energy Meter & Protection Relay
+* MODULE        : Edge-AI Autonomous Smart Energy Meter IOT Based
 * PROJECT MAKER : Rahul Kalwa
 * INSTITUTE     : Choudhary Roopram Pvt. ITI, Rawatsar
-* EVENT         : Arduino Physical AI Challenge India 2026
+* EVENT         : Rajasthan Startup Quest 2026 
+* THEME         : Innovate Rajasthan: Ideas for Viksit Bharat
 * TRACK         : Industrial, Smart Manufacturing & Sustainability
 * CONTROLLER    : ESP32 Development Board
+* CODE UPDATE   : 29-11-2026 
 *****************************************************************************************/
 
-#include <PZEM004Tv30.h>
-#include <LiquidCrystal_I2C.h>
-#include <Wire.h>
-#include <cmath>
 
-/**************** HARDWARE PIN MAP ****************/
-#define RXD2 16
-#define TXD2 17
-#define MAIN_SUPPLY_RELAY 18  
 
-/**************** METROLOGY & LCD CONFIGURATION ****************/
-PZEM004Tv30 pzem(Serial2, RXD2, TXD2);
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+// Blynk Cloud se connect karne ke liye zaroori details
 
-/**************** PROTECTION & AI CONFIGURATION ****************/
-static const float VOLTAGE_MAX_LIMIT_V = 250.0f;  
-static const float VOLTAGE_MIN_LIMIT_V = 180.0f;  
-static const float SANCTIONED_LOAD_W   = 1500.0f; 
+#define BLYNK_TEMPLATE_ID "TMPL3rjIrR-XR"                    // Blynk project ki unique Template ID
+#define BLYNK_TEMPLATE_NAME "SMART ENRGY METER"             // Blynk project ka naam
+#define BLYNK_AUTH_TOKEN "u8a6ge0imMuCz9wM7VYwyCX_pPhr4EqG" // Blynk device ka secret token
 
-static const float TARGET_NORMAL_W   = 0.0f;
-static const float TARGET_OVERLOAD_W = SANCTIONED_LOAD_W;
+// Zaroori Libraries (Pre-written codes) ko shamil karna
 
-static const float CALIBRATION_VOLTAGE_FACTOR = 1.144f; 
-static const unsigned long DISPLAY_SWITCH_MS  = 5000UL;  // हर पेज 5 सेकंड रुकेगा
-static const unsigned long SAMPLING_INTERVAL_MS = 1500UL;
+#include <WiFi.h>               // ESP32 ko WiFi se connect karne ke liye
+#include <BlynkSimpleEsp32.h>   // ESP32 ko Blynk app se jodne ke liye
+#include <WebServer.h>          // ESP32 par local web dashboard chalane ke liye
+#include <WebSocketsServer.h>   // Bina page refresh kiye live data bhejne ke liye
+#include <PZEM004Tv30.h>        // PZEM-004T energy sensor se reading lene ke liye
+#include <LiquidCrystal_I2C.h>  // I2C module ke through LCD display chalane ke liye
+#include <Wire.h>               // I2C communication (SDA/SCL pins) chalane ke liye
 
-/**************** SYSTEM VARIABLES ****************/
-float voltage = 0.0f;
-float current = 0.0f;
-float power = 0.0f;
-float energy = 0.0f;
-float frequency = 0.0f;
+// WiFi Network ki details
+char ssid[] = "Rahul_kalwa";          // Aapke WiFi hotspot/router ka naam
+char pass[] = "44332211";       // Aapke WiFi ka password
 
-String gridLoadState = "NORMAL";
-String gridVoltageState = "V: HEALTHY";
-bool isPowerCutActive = false;
 
-unsigned long lastSampleTime = 0UL;
-unsigned long lastDisplaySwitchTime = 0UL;
-int displayScreen = 0;
+// PZEM Sensor ke liye ESP32 ki Serial2 pins define karna
+#define RXD2 16                 // ESP32 ka GPIO 16 pin (PZEM ke TX se judega)
+#define TXD2 17                 // ESP32 ka GPIO 17 pin (PZEM ke RX se judega)
 
-/**************** FORWARD DECLARATIONS ****************/
-void executeEdgeAiAndProtection();
-void renderLcdInterface();
-void printPaddedLine(uint8_t row, const String &text);
+// Hardware aur Servers ke objects banana
+PZEM004Tv30 pzem(Serial2, RXD2, TXD2); // PZEM sensor ko Serial2 pins par set karna
+LiquidCrystal_I2C lcd(0x27,16,2);      // 16x2 LCD display ka address (0x27) set karna
 
-/**************** SETUP (PROFESSIONAL BOOTING) ****************/
-void setup() {
-  Serial.begin(115200);
-  
-  pinMode(MAIN_SUPPLY_RELAY, OUTPUT);
-  digitalWrite(MAIN_SUPPLY_RELAY, LOW); 
-  
-  Wire.begin(21, 22);
-  
-  lcd.init();
-  lcd.backlight();
-  lcd.clear();
-  
-  // 🌟 PART 1: जजों के लिए ग्रैंड वेलकम (2.5 सेकंड)
-  lcd.setCursor(0, 0);
-  lcd.print("SMART ENERGY AI ");
-  lcd.setCursor(0, 1);
-  lcd.print("WELCOME SIR/MAM ");
-  delay(2500); 
-  
-  // 🌟 PART 2: मेकर और इंस्टीट्यूशन क्रेडिट्स (2.5 सेकंड)
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("BY: RAHUL KALWA ");
-  lcd.setCursor(0, 1);
-  lcd.print("ROOPRAM ITI     ");
-  delay(2500); 
-  
-  Serial2.begin(9600, SERIAL_8N1, RXD2, TXD2);
-  lcd.clear();
+
+
+WebServer server(80);                  // Web server ko default HTTP port 80 par set karna
+WebSocketsServer webSocket = WebSocketsServer(81); // WebSocket ko port 81 par set karna
+
+
+// Sensor ki readings store karne ke liye variables
+float voltage, current, power, energy, frequency; // Voltage, Current, Power, Energy aur Frequency store karne ke liye
+BlynkTimer timer;
+int screen=0;
+
+
+float voltageCalibration = 1.144;   // ⭐ Voltage Calibration
+
+
+String htmlPage(){
+
+
+return R"====(
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+
+<title>RAHUL KALWA SMART ENERGY METER</title>
+
+
+<style>
+body{
+margin:0;
+font-family:Arial;
+background:linear-gradient(135deg,#020617,#0f172a,#020617);
+color:white;
+text-align:center;
+}
+h1{
+padding:15px;
+font-size:22px;
+}
+.container{
+display:grid;
+grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
+gap:12px;
+padding:15px;
+}
+.card{
+background:#1e293b;
+padding:18px;
+border-radius:14px;
+font-size:18px;
+box-shadow:0 0 15px rgba(0,255,255,0.3);
+transition:0.3s;
+}
+.card:hover{
+transform:scale(1.05);
+box-shadow:0 0 25px cyan;
+}
+</style>
+</head>
+
+
+<body>
+
+
+<h1>⚡ RAHUL KALWA SMART ENERGY METER ⚡</h1>
+
+
+<div class="container">
+<div class="card">Voltage<br><span id="v">0</span> V</div>
+<div class="card">Current<br><span id="i">0</span> A</div>
+<div class="card">Power<br><span id="p">0</span> W</div>
+<div class="card">Energy<br><span id="e">0</span> kWh</div>
+<div class="card">Frequency<br><span id="f">0</span> Hz</div>
+</div>
+
+
+<script>
+
+
+let ws = new WebSocket("ws://" + location.hostname + ":81");
+
+
+ws.onmessage=function(event){
+
+
+let data = JSON.parse(event.data);
+
+
+document.getElementById("v").innerHTML=data.voltage;
+document.getElementById("i").innerHTML=data.current;
+document.getElementById("p").innerHTML=data.power;
+document.getElementById("e").innerHTML=data.energy;
+document.getElementById("f").innerHTML=data.frequency;
+
+
 }
 
-/**************** MAIN LOOP ****************/
-void loop() {
-  unsigned long currentTime = millis();
-  
-  if (currentTime - lastSampleTime >= SAMPLING_INTERVAL_MS) {
-    lastSampleTime = currentTime;
-    
-    float rawV = pzem.voltage();
-    if (!std::isnan(rawV)) {
-      voltage = rawV * CALIBRATION_VOLTAGE_FACTOR;
-      current = pzem.current();
-      power = pzem.power();
-      energy = pzem.energy();
-      frequency = pzem.frequency();
-      
-      executeEdgeAiAndProtection();
-    } else {
-      Serial.println(F("[ERROR] Metrology Hardware Fault"));
-    }
-  }
-  
-  renderLcdInterface();
+
+</script>
+
+
+</body>
+</html>
+)====";
+
+
 }
 
-/**************** EDGE-AI & PROTECTION ENGINE ****************/
-void executeEdgeAiAndProtection() {
-  if (voltage > VOLTAGE_MAX_LIMIT_V) {
-    digitalWrite(MAIN_SUPPLY_RELAY, HIGH); 
-    gridVoltageState = "OVER-V: TRIPPED";
-    isPowerCutActive = true;
-  } 
-  else if (voltage < VOLTAGE_MIN_LIMIT_V) {
-    digitalWrite(MAIN_SUPPLY_RELAY, LOW);  
-    gridVoltageState = "LOW VOLTAGE WARN";
-    isPowerCutActive = false;
-  } 
-  else {
-    digitalWrite(MAIN_SUPPLY_RELAY, LOW);  
-    gridVoltageState = "V: HEALTHY";
-    isPowerCutActive = false;
-  }
 
-  float distanceToNormal   = std::fabs(power - TARGET_NORMAL_W);
-  float distanceToOverload = std::fabs(power - TARGET_OVERLOAD_W);
-  
-  if (power > SANCTIONED_LOAD_W) {
-    gridLoadState = "OVERLOAD WARNING";
-  } else if (distanceToOverload < distanceToNormal && power >= (TARGET_OVERLOAD_W * 0.8f)) {
-    gridLoadState = "HIGH LOAD ALERT";
-  } else {
-    gridLoadState = "NORMAL LOAD";
-  }
+void sendData(){
+
+
+voltage = pzem.voltage() * voltageCalibration;
+current = pzem.current();
+power = pzem.power();
+energy = pzem.energy();
+frequency = pzem.frequency();
+
+
+String json="{";
+
+
+json+="\"voltage\":"+String(voltage,1)+",";
+json+="\"current\":"+String(current,2)+",";
+json+="\"power\":"+String(power,1)+",";
+json+="\"energy\":"+String(energy,3)+",";
+json+="\"frequency\":"+String(frequency,1);
+
+
+json+="}";
+
+
+webSocket.broadcastTXT(json);
+
+
+Blynk.virtualWrite(V0,voltage);
+Blynk.virtualWrite(V1,current);
+Blynk.virtualWrite(V2,power);
+Blynk.virtualWrite(V3,energy);
+Blynk.virtualWrite(V4,frequency);
+
+
 }
 
-/**************** LOCAL DIAGNOSTIC INTERFACE ****************/
-void renderLcdInterface() {
-  unsigned long currentTime = millis();
-  
-  if (currentTime - lastDisplaySwitchTime >= DISPLAY_SWITCH_MS) {
-    lastDisplaySwitchTime = currentTime;
-    displayScreen = (displayScreen + 1) % 3;
-    lcd.clear();
-  }
-  
-  switch(displayScreen) {
-    case 0: 
-      if (isPowerCutActive) {
-        lcd.setCursor(0, 0);
-        lcd.print("HIGH V: 250V+   ");
-        lcd.setCursor(0, 1);
-        lcd.print("POWER ISOLATED! ");
-      } else {
-        lcd.setCursor(0, 0);
-        lcd.print("V:"); lcd.print(voltage, 1); lcd.print("V");
-        lcd.setCursor(9, 0);
-        lcd.print("I:"); lcd.print(current, 2); lcd.print("A");
-        
-        lcd.setCursor(0, 1);
-        lcd.print("P:"); lcd.print(power, 0); lcd.print("W");
-        lcd.setCursor(9, 1);
-        lcd.print("F:"); lcd.print(frequency, 1); lcd.print("Hz");
-      }
-      break;
-      
-    case 1: 
-      lcd.setCursor(0, 0);
-      lcd.print("TOTAL CONSUMP.  ");
-      lcd.setCursor(0, 1);
-      lcd.print(energy, 3); lcd.print(" kWh");
-      break;
-      
-    case 2: 
-      lcd.setCursor(0, 0);
-      printPaddedLine(0, gridVoltageState);
-      printPaddedLine(1, gridLoadState);
-      break;
-  }
+
+void updateLCD(){
+
+
+static unsigned long lcdTimer=0;
+
+
+if(millis()-lcdTimer<2000) return;
+
+
+lcdTimer=millis();
+
+
+if(screen==0){
+
+
+lcd.clear();
+
+
+lcd.setCursor(0,0);
+lcd.print("V:");
+lcd.print(voltage,1);
+
+
+lcd.setCursor(9,0);
+lcd.print("I:");
+lcd.print(current,2);
+
+
+lcd.setCursor(0,1);
+lcd.print("W:");
+lcd.print(power,0);
+
+
+lcd.setCursor(9,1);
+lcd.print("Hz:");
+lcd.print(frequency,1);
+
+
+screen=1;
+
+
 }
 
-/**************** UTILITY: PADDED PRINT ****************/
-void printPaddedLine(uint8_t row, const String &text) {
-  lcd.setCursor(0, row);
-  lcd.print(text.substring(0, 16));
-  for (uint8_t i = text.length(); i < 16; i++) {
-    lcd.print(' ');
-  }
+
+else{
+
+
+lcd.clear();
+
+
+lcd.setCursor(0,0);
+lcd.print("Energy:");
+
+
+lcd.setCursor(0,1);
+lcd.print(energy,3);
+lcd.print(" kWh");
+
+
+screen=0;
+
+
 }
+
+
+}
+
+
+void handleRoot(){
+server.send(200,"text/html",htmlPage());
+}
+
+
+void setup(){
+
+
+Serial.begin(115200);
+
+
+Wire.begin(21,22);
+
+
+lcd.init();
+lcd.backlight();
+
+
+lcd.setCursor(0,0);
+lcd.print("RAHUL KALWA");
+lcd.setCursor(0,1);
+lcd.print("SMART ENERGY");
+
+
+delay(3000);
+
+
+WiFi.begin(ssid,pass);
+
+
+lcd.clear();
+lcd.print("Connecting WiFi");
+
+
+while(WiFi.status()!=WL_CONNECTED){
+delay(500);
+}
+
+
+lcd.clear();
+lcd.print("WiFi Connected");
+delay(1000);
+
+
+lcd.clear();
+lcd.setCursor(0,0);
+lcd.print("IP Address");
+
+
+lcd.setCursor(0,1);
+lcd.print(WiFi.localIP());
+
+
+delay(5000);
+
+
+Serial2.begin(9600,SERIAL_8N1,RXD2,TXD2);
+
+
+Blynk.begin(BLYNK_AUTH_TOKEN,ssid,pass);
+
+
+server.on("/",handleRoot);
+server.begin();
+
+
+webSocket.begin();
+
+
+timer.setInterval(2000L,sendData);
+
+
+}
+
+
+void loop(){
+
+
+Blynk.run();
+timer.run();
+
+
+server.handleClient();
+webSocket.loop();
+
+
+updateLCD();
+
+
+}
+
+
+
+
